@@ -37,7 +37,7 @@ Column and table names, and some comments inside the pipeline statements, are in
 
 Several steps keep one row per patient with `ROW_NUMBER()` or `ARRAY_AGG(... LIMIT 1)`, for example the laboratory value closest in time to the index blood gas. When two rows tie on the ordering (two values charted at the same minute), BigQuery may keep either one, and the choice can change between runs. The statements as originally executed had no tie-breaker. In this repository a final tie-breaking key (the full row) is added to each such ordering, the baseline creatinine median is computed exactly instead of with `APPROX_QUANTILES`, and matching ties are broken by control identifier. Nothing else in the statements was changed.
 
-With these changes, two independent runs of the whole pipeline gave identical tables, apart from floating-point rounding in summed fluid volumes. Compared with the original run, the deterministic run assigns a small number of patients differently, mostly in eICU-CRD; see the note on reported numbers below.
+With these changes, two independent runs of the whole pipeline gave identical tables, apart from floating-point rounding in summed fluid volumes. Compared with the original run, the deterministic run assigns a small number of patients differently, mostly in eICU-CRD; the manuscript reports the deterministic run (see Reported numbers below).
 
 ## Key definitions
 
@@ -50,19 +50,9 @@ Full definitions are given in Supplementary Table S1 of the manuscript.
 
 ## Reported numbers
 
-The numbers in the submitted manuscript come from the original run of these statements, before tie-breaking was added. Running this repository reproduces them, except for the following differences caused by the ties described above:
+All numbers in the manuscript (text, tables, figures and supplementary tables) were produced by the deterministic version of the code in this repository. Running the pipeline and the analysis scripts reproduces them; the only expected differences are floating-point rounding in the last digit of summed fluid volumes.
 
-| Quantity | Manuscript | This code |
-|---|---|---|
-| eICU-CRD, patients included | 8,520 | 8,524 |
-| MIMIC-IV, NAGMA component | 3,249 | 3,248 (one fewer acute kidney injury) |
-| eICU-CRD, NAGMA component | 3,686 | 3,682 |
-| eICU-CRD, unexplained (isolated / mixed) | 937 (203 / 734) | 935 (202 / 733) |
-| eICU-CRD, unexplained hospital deaths | 212 | 213 |
-| eICU-CRD, unexplained patients in the mortality models | 807 | 806 |
-| eICU-CRD, matched pairs | 119 | 118 |
-
-All other cascade steps, the MIMIC-IV unexplained group (613: 119 isolated, 494 mixed) and the counts not listed here are identical. Any change to the manuscript numbers after revision will be reflected here.
+An earlier, non-deterministic run (before tie-breaking was added) differed by a few patients, mostly in eICU-CRD (for example 8,520 against 8,524 included eICU-CRD patients). Those earlier figures are no longer used anywhere in the manuscript.
 
 ## Citation
 
