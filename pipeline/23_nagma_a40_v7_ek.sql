@@ -1,18 +1,16 @@
--- v7-01: NAGMA bileşeni hastalarına ek basamak değişkenleri. 10.12.2026
--- post_yagma: indeksten 72 sa ile 1 sa öncesi arasında (YB öncesi dahil) AAG > 12 ve HCO3 < 22 olan bir ölçüm
---             (AAG, o ölçümün Na-Cl-HCO3 değeri + 2,5 x (4,5 - indeks albümini)) VEYA laktat > 4 mmol/L.
--- aki_evre1: MIMIC KDIGO evre >= 1 (kreatinin veya idrar) indeks öncesi 48 sa; eICU 48 sa içinde kreatinin artışı >= 0,3 mg/dL
---            veya en yüksek >= 1,5 x 7 günlük en düşük (eICU'da idrar çıkışı kullanılmadı).
--- cl0 / na0 / hco30: YB girişinden 1-72 sa önceki son değerler (v6 ile aynı pencere).
-CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_v7_ek` AS
+-- Step 23: creates nagma_a40_v7_ek
+-- Sensitivity analysis with albumin reference 4.0 g/dL: same statement as nagma_v7_ek.
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
+CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_a40_v7_ek` AS
 WITH b AS (
-  SELECT c.*, k.hadm_id, k.index_time, k.icu_intime FROM `YOUR_PROJECT.YOUR_DATASET.nagma_v6_kaskad2` c
+  SELECT c.*, k.hadm_id, k.index_time, k.icu_intime FROM `YOUR_PROJECT.YOUR_DATASET.nagma_a40_v6_kaskad2` c
   JOIN `YOUR_PROJECT.YOUR_DATASET.nagma_v3_kohort` k USING (stay_id) WHERE c.db = 'MIMIC'
 ),
 m_ch AS (
   SELECT b.stay_id,
     MAX(IF(ch.charttime < DATETIME_SUB(b.index_time, INTERVAL 1 HOUR) AND ch.bicarbonate < 22
-           AND ch.sodium - ch.chloride - ch.bicarbonate + 2.5 * (4.5 - b.albumin) > 12, 1, 0)) AS onceki_yagma
+           AND ch.sodium - ch.chloride - ch.bicarbonate + 2.5 * (4.0 - b.albumin) > 12, 1, 0)) AS onceki_yagma
   FROM b JOIN `physionet-data.mimiciv_3_1_derived.chemistry` ch ON ch.hadm_id = b.hadm_id
    AND ch.charttime BETWEEN DATETIME_SUB(b.index_time, INTERVAL 72 HOUR) AND b.index_time
    AND ch.sodium IS NOT NULL AND ch.chloride IS NOT NULL AND ch.bicarbonate IS NOT NULL
@@ -35,7 +33,7 @@ m_pre AS (
   FROM b JOIN `physionet-data.mimiciv_3_1_derived.chemistry` ch ON ch.hadm_id = b.hadm_id
    AND ch.sodium IS NOT NULL AND ch.chloride IS NOT NULL AND ch.bicarbonate IS NOT NULL
    AND ch.charttime BETWEEN DATETIME_SUB(b.icu_intime, INTERVAL 72 HOUR) AND DATETIME_SUB(b.icu_intime, INTERVAL 1 HOUR)
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY b.stay_id ORDER BY ch.charttime DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY b.stay_id ORDER BY ch.charttime DESC, TO_JSON_STRING(ch)) = 1
 ),
 mm AS (
   SELECT b.db, b.stay_id, IFNULL(ch.onceki_yagma, 0) onceki_yagma, IFNULL(l.onceki_laktat4, 0) onceki_laktat4,
@@ -43,7 +41,7 @@ mm AS (
   FROM b LEFT JOIN m_ch ch USING (stay_id) LEFT JOIN m_lac l USING (stay_id) LEFT JOIN m_kd kd USING (stay_id) LEFT JOIN m_pre p USING (stay_id)
 ),
 eb AS (
-  SELECT c.*, k.index_t FROM `YOUR_PROJECT.YOUR_DATASET.nagma_v6_kaskad2` c
+  SELECT c.*, k.index_t FROM `YOUR_PROJECT.YOUR_DATASET.nagma_a40_v6_kaskad2` c
   JOIN `YOUR_PROJECT.YOUR_DATASET.nagma_eicu_kohort` k ON k.patientunitstayid = c.stay_id WHERE c.db = 'eICU'
 ),
 el AS (
@@ -60,7 +58,7 @@ e_trip AS (
 ),
 e_ch AS (
   SELECT eb.stay_id, MAX(IF(tr.t BETWEEN eb.index_t - 4320 AND eb.index_t - 60 AND tr.hco3 < 22
-                            AND tr.na - tr.cl - tr.hco3 + 2.5 * (4.5 - eb.albumin) > 12, 1, 0)) onceki_yagma
+                            AND tr.na - tr.cl - tr.hco3 + 2.5 * (4.0 - eb.albumin) > 12, 1, 0)) onceki_yagma
   FROM eb JOIN e_trip tr USING (stay_id) GROUP BY 1
 ),
 e_lac AS (
@@ -75,7 +73,7 @@ e_kr AS (
 e_pre AS (
   SELECT eb.stay_id, tr.na na0, tr.cl cl0, tr.hco3 hco30 FROM eb JOIN e_trip tr USING (stay_id)
   WHERE tr.t BETWEEN -4320 AND -60
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY eb.stay_id ORDER BY tr.t DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY eb.stay_id ORDER BY tr.t DESC, TO_JSON_STRING(tr)) = 1
 ),
 ee AS (
   SELECT eb.db, eb.stay_id, IFNULL(ch.onceki_yagma, 0), IFNULL(l.onceki_laktat4, 0),
@@ -83,14 +81,5 @@ ee AS (
   FROM eb LEFT JOIN e_ch ch USING (stay_id) LEFT JOIN e_lac l USING (stay_id) LEFT JOIN e_kr kr USING (stay_id) LEFT JOIN e_pre p USING (stay_id)
 )
 SELECT c.*, x.onceki_yagma, x.onceki_laktat4, x.aki_evre1, x.oliguri, x.na0 AS na0_v7, x.cl0 AS cl0_v7, x.hco30 AS hco30_v7
-FROM `YOUR_PROJECT.YOUR_DATASET.nagma_v6_kaskad2` c
+FROM `YOUR_PROJECT.YOUR_DATASET.nagma_a40_v6_kaskad2` c
 JOIN (SELECT * FROM mm UNION ALL SELECT * FROM ee) x USING (db, stay_id);
-
--- v7-02: nagma_v7_prior: indeks öncesi 72-1 sa içindeki en yüksek AAG (HCO3 < 22 ölçümlerde, indeks albümini ile) ve en yüksek laktat.
--- nagma_v7_flag: post_yagma = (önceki en yüksek AAG > 12 ve indeks AAG'ye göre >= 4 düşmüş) veya (önceki laktat > 4 ve indekste >= 2 düşmüş).
---                aki = KDIGO evre 2-3 (v3) veya evre >= 1 veya oligüri (MIMIC); eICU kreatinin ölçütü.
--- Basamak sırası iki veri tabanının toplamında açgözlü seçimle belirlendi (her adımda kalanlardan en çok hastayı ayıran neden):
--- 1 AKI, 2 post-YAGMA, 3 KBH/diğer böbrek, 4 GİS kaybı, 5 kayıtlı klorür yükü, 6 post-hipokapni, 7 DKA, 8 ilaç, 9 üriner diversiyon,
--- 10 olası ameliyat sırası klorlü mayi (perioperatif; duyarlılık: YB öncesi değere göre Cl >= 4 artış ile doğrulananlar), 11 ayırt edilemeyen.
--- Kişisel delta: (AAG_indeks - AAG_YB öncesi) / (HCO3_YB öncesi - HCO3_indeks), HCO3 düşüşü >= 3 olanlarda.
--- İdrar: MIMIC 51100/52047 Na, 51097/52046 K, 51078 Cl, 51093/52044 osmolalite, 51104 üre, 51491/52045 pH (±24 sa). eICU'da idrar K, Cl, pH yok.

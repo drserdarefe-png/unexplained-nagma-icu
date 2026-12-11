@@ -1,5 +1,7 @@
--- NAGMA v3: DM süresi göstergeleri, bazal kreatinin ve eGFR (CKD-EPI 2021, ırk içermez), indeks kreatinin ve glukoz. 10.12.2026
--- Bazal kreatinin: hastane yatışından 365 ile 7 gün önce arasındaki serum kreatinin ölçümlerinin medyanı (labevents 50912; ayaktan dahil).
+-- Step 3: creates nagma_v3_dm_egfr
+-- MIMIC-IV diabetes history, baseline and index creatinine.
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
 CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_v3_dm_egfr` AS
 WITH k AS (
   SELECT c.subject_id, c.hadm_id, c.stay_id, c.index_time, c.admission_age, c.gender, c.k AS kalium, c.lactate, c.grup, c.yb_gelisen
@@ -24,7 +26,7 @@ dm AS (
   GROUP BY 1
 ),
 baz AS (
-  SELECT k.stay_id, APPROX_QUANTILES(le.valuenum, 2)[OFFSET(1)] AS bazal_kr, COUNT(*) AS bazal_n
+  SELECT k.stay_id, ARRAY_AGG(le.valuenum IGNORE NULLS ORDER BY le.valuenum)[SAFE_OFFSET(DIV(COUNT(le.valuenum) - 1, 2))] AS bazal_kr, COUNT(*) AS bazal_n
   FROM k JOIN adm ON adm.hadm_id = k.hadm_id
   JOIN `physionet-data.mimiciv_3_1_hosp.labevents` le ON le.subject_id = k.subject_id AND le.itemid = 50912
    AND le.valuenum BETWEEN 0.2 AND 20
@@ -35,13 +37,13 @@ g AS (
   SELECT k.stay_id, ch.glucose
   FROM k JOIN `physionet-data.mimiciv_3_1_derived.chemistry` ch ON ch.hadm_id = k.hadm_id AND ch.glucose IS NOT NULL
    AND ABS(DATETIME_DIFF(ch.charttime, k.index_time, MINUTE)) <= 120
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY k.stay_id ORDER BY ABS(DATETIME_DIFF(ch.charttime, k.index_time, MINUTE))) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY k.stay_id ORDER BY ABS(DATETIME_DIFF(ch.charttime, k.index_time, MINUTE)), TO_JSON_STRING(ch)) = 1
 ),
 cr AS (
   SELECT k.stay_id, ch.creatinine
   FROM k JOIN `physionet-data.mimiciv_3_1_derived.chemistry` ch ON ch.hadm_id = k.hadm_id AND ch.creatinine IS NOT NULL
    AND ABS(DATETIME_DIFF(ch.charttime, k.index_time, MINUTE)) <= 720
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY k.stay_id ORDER BY ABS(DATETIME_DIFF(ch.charttime, k.index_time, MINUTE))) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY k.stay_id ORDER BY ABS(DATETIME_DIFF(ch.charttime, k.index_time, MINUTE)), TO_JSON_STRING(ch)) = 1
 ),
 x AS (
   SELECT k.*, IFNULL(dm.dm,0) = 1 AS dm_var,

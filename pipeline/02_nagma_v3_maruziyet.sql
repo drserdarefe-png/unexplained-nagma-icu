@@ -1,6 +1,7 @@
--- NAGMA etyoloji v3: olası katkıda bulunan etmenler (Cl ve HCO3 kullanmaz) + klorür yükü (mmol/kg). 10.12.2026
--- Klorür içeriği (mmol/L): %0,9 NaCl ve türevleri 154, %0,45 77, %3 513, %23,4 4000, LR/D5LR 109, Ringer 156, Normosol 98;
--- KCl (225166) mEq doğrudan; CaCl2 (229618) mg/73,5. OR kristaloidi (226364) içerik bilinmediği için alınmadı.
+-- Step 2: creates nagma_v3_maruziyet
+-- MIMIC-IV exposures before the index gas: chloride-containing fluids and other recorded contributing factors.
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
 CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_v3_maruziyet` AS
 WITH k AS (
   SELECT subject_id, hadm_id, stay_id, index_time, icu_intime, k AS kalium, grup, yb_gelisen

@@ -1,13 +1,13 @@
--- NAGMA etyoloji, eICU-CRD 2.0, MIMIC v3 ile uyumlu akış. 10.12.2026
--- Zaman: dakika cinsinden ünite girişine göre offset. İndeks = ünite içinde (offset ≥ 0) HCO3 < 22 olan ilk kan gazı.
--- Gaz = pH satırı + ±5 dk içindeki paCO2. HCO3: serum bikarbonat (±120 dk) yoksa gaz HCO3 (±5 dk).
--- Hasta başına ilk YB: uniquepid içinde (hospitaldischargeyear, patienthealthsystemstayid, unitvisitnumber) sırası.
+-- Step 5: creates nagma_eicu_kohort
+-- eICU-CRD cohort, built with the same rules as nagma_v3_kohort.
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
 CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_eicu_kohort` AS
 WITH st AS (
   SELECT d.uniquepid, d.patienthealthsystemstayid, d.patientunitstayid, d.hospitalid, d.unittype,
     d.unitdischargeoffset, d.hospitaladmitoffset, d.gender, d.admissionweight,
     SAFE_CAST(REPLACE(CAST(d.age AS STRING), '> 89', '90') AS INT64) AS yas,
-    ROW_NUMBER() OVER (PARTITION BY d.uniquepid ORDER BY d.hospitaldischargeyear, d.patienthealthsystemstayid, d.unitvisitnumber) = 1 AS hasta_ilk_yb
+    ROW_NUMBER() OVER (PARTITION BY d.uniquepid ORDER BY d.hospitaldischargeyear, d.patienthealthsystemstayid, d.unitvisitnumber, d.patientunitstayid) = 1 AS hasta_ilk_yb
   FROM `physionet-data.eicu_crd_derived.icustay_detail` d
 ),
 lb AS (
@@ -19,30 +19,29 @@ ph AS (SELECT patientunitstayid, t, v AS ph FROM lb WHERE ad = 'ph' AND v BETWEE
 gas AS (
   SELECT p.patientunitstayid, p.t, p.ph, c.v AS pco2
   FROM ph p JOIN lb c ON c.patientunitstayid = p.patientunitstayid AND c.ad = 'paco2' AND ABS(c.t - p.t) <= 5 AND c.v BETWEEN 5 AND 200
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY p.patientunitstayid, p.t ORDER BY ABS(c.t - p.t)) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY p.patientunitstayid, p.t ORDER BY ABS(c.t - p.t), TO_JSON_STRING(c), TO_JSON_STRING(p)) = 1
 ),
 gas_u AS (
   SELECT g.* FROM gas g JOIN st USING (patientunitstayid) WHERE g.t >= 0 AND g.t <= st.unitdischargeoffset
 ),
 gas_h AS (
-  SELECT g.*,
-    COALESCE(sb.v, gb.v) AS hco3
+  SELECT g.*, COALESCE(sb.v, gb.v) AS hco3
   FROM gas_u g
   LEFT JOIN (
     SELECT g2.patientunitstayid, g2.t, b.v
     FROM gas_u g2 JOIN lb b ON b.patientunitstayid = g2.patientunitstayid AND b.ad = 'bicarbonate' AND ABS(b.t - g2.t) <= 120
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY g2.patientunitstayid, g2.t ORDER BY ABS(b.t - g2.t)) = 1
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY g2.patientunitstayid, g2.t ORDER BY ABS(b.t - g2.t), TO_JSON_STRING(b), TO_JSON_STRING(g2)) = 1
   ) sb ON sb.patientunitstayid = g.patientunitstayid AND sb.t = g.t
   LEFT JOIN (
     SELECT g3.patientunitstayid, g3.t, b.v
     FROM gas_u g3 JOIN lb b ON b.patientunitstayid = g3.patientunitstayid AND b.ad = 'hco3' AND ABS(b.t - g3.t) <= 5
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY g3.patientunitstayid, g3.t ORDER BY ABS(b.t - g3.t)) = 1
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY g3.patientunitstayid, g3.t ORDER BY ABS(b.t - g3.t), TO_JSON_STRING(b), TO_JSON_STRING(g3)) = 1
   ) gb ON gb.patientunitstayid = g.patientunitstayid AND gb.t = g.t
 ),
 gstay AS (SELECT DISTINCT patientunitstayid FROM gas_u),
 idx AS (
   SELECT patientunitstayid, t AS index_t, ph, pco2, hco3 FROM gas_h WHERE hco3 > 0 AND hco3 < 22
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY patientunitstayid ORDER BY t) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY patientunitstayid ORDER BY t, ph, pco2, hco3) = 1
 ),
 prior_normal AS (
   SELECT DISTINCT i.patientunitstayid FROM idx i JOIN gas_h g ON g.patientunitstayid = i.patientunitstayid
@@ -53,7 +52,7 @@ near AS (
   FROM idx i JOIN lb b ON b.patientunitstayid = i.patientunitstayid
    AND b.ad IN ('sodium','potassium','chloride','albumin','lactate')
    AND ABS(b.t - i.index_t) <= IF(b.ad = 'albumin', 4320, 120)
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.patientunitstayid, b.ad ORDER BY ABS(b.t - i.index_t)) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.patientunitstayid, b.ad ORDER BY ABS(b.t - i.index_t), TO_JSON_STRING(b), TO_JSON_STRING(i)) = 1
 ),
 nearp AS (
   SELECT patientunitstayid,
@@ -103,7 +102,7 @@ f AS (
     na - cl - hco3 + 2.5 * (4.5 - albumin) AS aag
   FROM c
 )
-SELECT f.* ,
+SELECT f.*,
   CASE WHEN aag IS NULL THEN NULL
        WHEN aag > 12 AND (aag - 12) / (24 - hco3) < 0.8 THEN 'yagma_esl_nagma'
        WHEN aag > 12 THEN 'saf_yagma'

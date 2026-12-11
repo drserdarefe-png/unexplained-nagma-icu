@@ -1,8 +1,7 @@
--- NAGMA eICU: olası katkıda bulunan etmenler + DM + böbrek işlevi; sütunlar MIMIC nagma_v3_model_veri ile aynı. 10.12.2026
--- Uyum farkları: (1) sıvılar intakeoutput etiketinden (Cl mmol/L: 0,9 154; 0,45 77; %3 513; %23,4 4000; LR 109; Plasma-Lyte/Normosol 98),
--- (2) AKI kreatinin kriteri: indeks öncesi 48 sa en yüksek ≥ 2 × indeks öncesi 7 gün en düşük (idrar çıkışı yok),
--- (3) bazal kreatinin: hastane girişinden indekse kadar en düşük kreatinin (yatış öncesi değer yok),
--- (4) tanılar diagnosis + pasthistory metin sözlüğü; ilaçlar medication (iptal edilmemiş, indeksten önce başlamış, son 72 sa aktif).
+-- Step 6: creates nagma_eicu_model_veri
+-- eICU-CRD exposures and analysis variables.
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
 CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_eicu_model_veri` AS
 WITH k AS (
   SELECT patientunitstayid, index_t, hospitaladmitoffset, yas, gender, admissionweight, k AS kalium, lactate, grup, yb_gelisen
@@ -96,8 +95,8 @@ labx AS (
 ),
 nearlab AS (
   SELECT patientunitstayid,
-    ARRAY_AGG(IF(ad = 'glucose' AND ABS(t - index_t) <= 120, v, NULL) IGNORE NULLS ORDER BY ABS(t - index_t) LIMIT 1)[SAFE_OFFSET(0)] AS glucose,
-    ARRAY_AGG(IF(ad = 'creatinine' AND ABS(t - index_t) <= 720, v, NULL) IGNORE NULLS ORDER BY ABS(t - index_t) LIMIT 1)[SAFE_OFFSET(0)] AS indeks_kr
+    ARRAY_AGG(IF(ad = 'glucose' AND ABS(t - index_t) <= 120, v, NULL) IGNORE NULLS ORDER BY ABS(t - index_t), t, v LIMIT 1)[SAFE_OFFSET(0)] AS glucose,
+    ARRAY_AGG(IF(ad = 'creatinine' AND ABS(t - index_t) <= 720, v, NULL) IGNORE NULLS ORDER BY ABS(t - index_t), t, v LIMIT 1)[SAFE_OFFSET(0)] AS indeks_kr
   FROM lb GROUP BY 1
 ),
 x AS (

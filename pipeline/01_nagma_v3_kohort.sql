@@ -1,7 +1,7 @@
--- NAGMA etyoloji v3, MIMIC-IV 3.1. 10.12.2026
--- Düzeltmeler: (1) hasta başına ilk YB yatışı (ROW_NUMBER subject_id), (2) solunumsal alkaloz kompansasyonu
--- (pH > 7,45 ve PaCO2 < 35) dışlama adımı, (3) YB'de gelişen = indeks ≥ 72 sa ve öncesinde HCO3 ≥ 22 gaz.
--- Sınıflama: Kan Gazı 1.4.4+19 kuralı. Albümin ±72 sa (ana), fark dakikası saklanır (duyarlılık için).
+-- Step 1: creates nagma_v3_kohort
+-- MIMIC-IV cohort: first ICU stay of adults, index blood gas (first ICU gas with bicarbonate below 22 mmol/L), electrolytes, albumin, exclusion steps (akis) and acid-base class (grup).
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
 CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_v3_kohort` AS
 WITH stays AS (
   SELECT subject_id, hadm_id, stay_id, icu_intime, icu_outtime, admission_age, gender,
@@ -26,12 +26,12 @@ gas_hco3 AS (
   LEFT JOIN chem c ON c.hadm_id = g.hadm_id AND c.bicarbonate IS NOT NULL
    AND ABS(DATETIME_DIFF(c.charttime, g.charttime, MINUTE)) <= 120
   QUALIFY ROW_NUMBER() OVER (PARTITION BY g.stay_id, g.charttime
-           ORDER BY ABS(DATETIME_DIFF(c.charttime, g.charttime, MINUTE))) = 1
+           ORDER BY ABS(DATETIME_DIFF(c.charttime, g.charttime, MINUTE)), TO_JSON_STRING(c), TO_JSON_STRING(g)) = 1
 ),
 gstay AS (SELECT DISTINCT stay_id FROM gas),
 idx AS (
   SELECT * FROM gas_hco3 WHERE hco3 > 0 AND hco3 < 22
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY stay_id ORDER BY charttime) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY stay_id ORDER BY charttime, TO_JSON_STRING(STRUCT(ph, pco2, hco3))) = 1
 ),
 prior_normal AS (
   SELECT DISTINCT i.stay_id FROM idx i JOIN gas_hco3 g ON g.stay_id = i.stay_id
@@ -42,19 +42,19 @@ lab_e AS (
   FROM idx i JOIN chem c ON c.hadm_id = i.hadm_id
    AND c.sodium IS NOT NULL AND c.chloride IS NOT NULL
    AND ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE)) <= 120
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.stay_id ORDER BY ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE))) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.stay_id ORDER BY ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE)), TO_JSON_STRING(c)) = 1
 ),
 lab_a AS (
   SELECT i.stay_id, c.albumin, ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE)) AS alb_dk
   FROM idx i JOIN chem c ON c.hadm_id = i.hadm_id AND c.albumin IS NOT NULL
    AND ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE)) <= 4320
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.stay_id ORDER BY ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE))) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.stay_id ORDER BY ABS(DATETIME_DIFF(c.charttime, i.charttime, MINUTE)), TO_JSON_STRING(c)) = 1
 ),
 lab_l AS (
   SELECT i.stay_id, b.lactate
   FROM idx i JOIN `physionet-data.mimiciv_3_1_derived.bg` b ON b.hadm_id = i.hadm_id
    AND b.lactate IS NOT NULL AND ABS(DATETIME_DIFF(b.charttime, i.charttime, MINUTE)) <= 120
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.stay_id ORDER BY ABS(DATETIME_DIFF(b.charttime, i.charttime, MINUTE))) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY i.stay_id ORDER BY ABS(DATETIME_DIFF(b.charttime, i.charttime, MINUTE)), TO_JSON_STRING(b)) = 1
 ),
 esrd AS (
   SELECT DISTINCT hadm_id FROM `physionet-data.mimiciv_3_1_hosp.diagnoses_icd`

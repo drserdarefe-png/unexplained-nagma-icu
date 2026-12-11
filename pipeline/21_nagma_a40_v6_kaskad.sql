@@ -1,18 +1,13 @@
--- v6-01: AAG ile NAGMA bileşeni (saf NAGMA + YAGMA'ya eşlik eden NAGMA) olan hastalarda bilinen nedenlerin
--- hiyerarşik ayrılması ve sona kalan ayırt edilemeyen grubun nitelenmesi. MIMIC-IV 3.1 + eICU-CRD 2.0. 10.12.2026
--- Basamak sırası (her hasta ilk uyduğu basamağa atanır):
--- 1 DKA, 2 AKI, 3 üriner diversiyon, 4 GİS bikarbonat kaybı (ishal, stoma/fistül/rezeksiyon/İBH, laktuloz),
--- 5 klorür yükü (%0,9 NaCl >= 2 L/48 sa, hipertonik NaCl, TPN, klorürlü ilaç), 6 tübüle etkili ilaç,
--- 7 KBH evre 3-5 / diğer böbrek hastalığı (nakil, obstrüktif, kodlu RTA, paraprotein, otoimmün, adrenal, orak hücre),
--- 8 post-hipokapni (önceki 72 sa PaCO2 < 30), 9 AYIRT EDİLEMEYEN.
--- Nitelendirme: K fenotipi (K < 3,5 / 3,5-5,0 / > 5,0), Cl, geliş yolu ve cerrahi YB, YB öncesi hastanede geçen süre,
--- indeksin ilk 6 saatte olması, indeks öncesi 72 sa parasetamol, 24-48 sa sonra HCO3 (kalıcılık), idrar pH (MIMIC), hastane ölümü.
-CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_v6_kaskad` AS
+-- Step 21: creates nagma_a40_v6_kaskad
+-- Sensitivity analysis with albumin reference 4.0 g/dL: same statement as nagma_v6_kaskad.
+-- Statement as executed for the analysis, with deterministic tie-breaking added to ROW_NUMBER and LIMIT 1 orderings.
+
+CREATE OR REPLACE TABLE `YOUR_PROJECT.YOUR_DATASET.nagma_a40_v6_kaskad` AS
 WITH mv AS (
-  SELECT m.*, k.hadm_id, k.subject_id, k.index_time, k.icu_intime, k.k, k.cl, k.na, k.hco3, k.ph, k.pco2, k.albumin, k.aag, k.admission_age yas
+  SELECT m.* REPLACE (CASE WHEN k.aag-1.25 < 8 THEN 'lagma' WHEN k.aag-1.25 <= 12 THEN 'saf_nagma' WHEN SAFE_DIVIDE(k.aag-1.25-12, 24-k.hco3) < 0.8 THEN 'yagma_esl_nagma' ELSE 'saf_yagma' END AS grup), k.hadm_id, k.subject_id, k.index_time, k.icu_intime, k.k, k.cl, k.na, k.hco3, k.ph, k.pco2, k.albumin, k.aag - 1.25 AS aag, k.admission_age yas
   FROM `YOUR_PROJECT.YOUR_DATASET.nagma_v3_model_veri` m
   JOIN `YOUR_PROJECT.YOUR_DATASET.nagma_v3_kohort` k USING (stay_id)
-  WHERE m.grup IN ('saf_nagma', 'yagma_esl_nagma')
+  WHERE CASE WHEN k.aag-1.25 < 8 THEN 'lagma' WHEN k.aag-1.25 <= 12 THEN 'saf_nagma' WHEN SAFE_DIVIDE(k.aag-1.25-12, 24-k.hco3) < 0.8 THEN 'yagma_esl_nagma' ELSE 'saf_yagma' END IN ('saf_nagma', 'yagma_esl_nagma')
 ),
 m_apap AS (
   SELECT DISTINCT mv.stay_id FROM mv JOIN `physionet-data.mimiciv_3_1_hosp.emar` e ON e.hadm_id = mv.hadm_id
@@ -23,13 +18,13 @@ m_pers AS (
   SELECT mv.stay_id, c.bicarbonate AS hco3_24_48
   FROM mv JOIN `physionet-data.mimiciv_3_1_derived.chemistry` c ON c.hadm_id = mv.hadm_id AND c.bicarbonate IS NOT NULL
    AND c.charttime BETWEEN DATETIME_ADD(mv.index_time, INTERVAL 24 HOUR) AND DATETIME_ADD(mv.index_time, INTERVAL 48 HOUR)
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY mv.stay_id ORDER BY c.charttime DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY mv.stay_id ORDER BY c.charttime DESC, TO_JSON_STRING(c)) = 1
 ),
 m_uph AS (
   SELECT mv.stay_id, l.valuenum AS idrar_ph
   FROM mv JOIN `physionet-data.mimiciv_3_1_hosp.labevents` l ON l.hadm_id = mv.hadm_id AND l.itemid = 51491 AND l.valuenum BETWEEN 4 AND 9
    AND ABS(DATETIME_DIFF(l.charttime, mv.index_time, HOUR)) <= 24
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY mv.stay_id ORDER BY ABS(DATETIME_DIFF(l.charttime, mv.index_time, MINUTE))) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY mv.stay_id ORDER BY ABS(DATETIME_DIFF(l.charttime, mv.index_time, MINUTE)), TO_JSON_STRING(l)) = 1
 ),
 m AS (
   SELECT 'MIMIC' db, mv.stay_id, mv.grup, mv.f_dka, mv.d_aki, mv.c_uro, mv.b_ishal, mv.b_stoma_cerrahi, mv.b_laktuloz, mv.a_salin, mv.a_diger_klorur,
@@ -48,10 +43,10 @@ m AS (
   LEFT JOIN m_uph u ON u.stay_id = mv.stay_id
 ),
 ev AS (
-  SELECT m.*, k.k, k.cl, k.na, k.hco3, k.ph, k.pco2, k.albumin, k.aag, k.yas
+  SELECT m.* REPLACE (CASE WHEN k.aag-1.25 < 8 THEN 'lagma' WHEN k.aag-1.25 <= 12 THEN 'saf_nagma' WHEN SAFE_DIVIDE(k.aag-1.25-12, 24-k.hco3) < 0.8 THEN 'yagma_esl_nagma' ELSE 'saf_yagma' END AS grup), k.k, k.cl, k.na, k.hco3, k.ph, k.pco2, k.albumin, k.aag - 1.25 AS aag, k.yas
   FROM `YOUR_PROJECT.YOUR_DATASET.nagma_eicu_model_veri` m
   JOIN `YOUR_PROJECT.YOUR_DATASET.nagma_eicu_kohort` k ON k.patientunitstayid = m.stay_id
-  WHERE m.grup IN ('saf_nagma', 'yagma_esl_nagma')
+  WHERE CASE WHEN k.aag-1.25 < 8 THEN 'lagma' WHEN k.aag-1.25 <= 12 THEN 'saf_nagma' WHEN SAFE_DIVIDE(k.aag-1.25-12, 24-k.hco3) < 0.8 THEN 'yagma_esl_nagma' ELSE 'saf_yagma' END IN ('saf_nagma', 'yagma_esl_nagma')
 ),
 e_apap AS (
   SELECT DISTINCT ev.stay_id FROM ev JOIN `physionet-data.eicu_crd.medication` d ON d.patientunitstayid = ev.stay_id
@@ -61,7 +56,7 @@ e_pers AS (
   SELECT ev.stay_id, l.labresult AS hco3_24_48
   FROM ev JOIN `physionet-data.eicu_crd.lab` l ON l.patientunitstayid = ev.stay_id AND l.labname = 'bicarbonate' AND l.labresult IS NOT NULL
    AND l.labresultoffset BETWEEN ev.index_t + 1440 AND ev.index_t + 2880
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ev.stay_id ORDER BY l.labresultoffset DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY ev.stay_id ORDER BY l.labresultoffset DESC, TO_JSON_STRING(l)) = 1
 ),
 e AS (
   SELECT 'eICU', ev.stay_id, ev.grup, ev.f_dka, ev.d_aki, ev.c_uro, ev.b_ishal, ev.b_stoma_cerrahi, ev.b_laktuloz, ev.a_salin, ev.a_diger_klorur,
@@ -93,8 +88,3 @@ SELECT u.*,
   CASE WHEN k < 3.5 THEN 'hipoK' WHEN k > 5.0 THEN 'hiperK' ELSE 'normoK' END AS k_fenotip,
   CASE WHEN hco3_24_48 IS NULL THEN 'olcum_yok' WHEN hco3_24_48 < 22 THEN 'kalici' ELSE 'duzeldi' END AS kalicilik
 FROM u;
-
--- v6-02: Açıklanamayan grubun alt grupları (nagma_v6_kaskad2)
--- Perioperatif: MIMIC'te YB girişindeki servis CSURG/VSURG/TSURG/SURG/NSURG/ORTHO/PSURG/TRAUM/GU/ENT/GYN; eICU'da geliş Operating Room/Recovery Room/PACU.
--- R1 erken perioperatif (indeks YB'nin ilk 6 sa + perioperatif), R2 erken operasyon dışı, R3 YB'de geç (indeks > 6 sa).
--- Tübüler aday: açıklanamayan + perioperatif değil + 24-48 sa HCO3 < 22 (kalıcı) + K < 3,5 veya > 5,0.
